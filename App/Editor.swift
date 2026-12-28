@@ -25,7 +25,7 @@ struct TransactionEditor:View {
         case .household(let h):
             if let h {d=h.date;i=h.item;a=h.amount}
         }
-        _date=State(initialValue:LedgerDate.formatter("yyyy-MM-dd").date(from:d) ?? Date())
+        _date=State(initialValue:LedgerDate.parse(d,format:"yyyy-MM-dd") ?? Date())
         _item=State(initialValue:i);_amount=State(initialValue:a>0 ? String(format:"%.2f",locale:Locale(identifier:"en_US_POSIX"),a):"")
         _kind=State(initialValue:k);_category=State(initialValue:c);_description=State(initialValue:desc)
     }
@@ -92,7 +92,6 @@ struct TransactionEditor:View {
                 }
                 if existing {Button("Delete transaction",role:.destructive){confirmDelete=true}}
                 if !validation.isEmpty{Text(validation).foregroundStyle(.red).font(.caption)}
-                if !store.error.isEmpty{Text(store.error).foregroundStyle(.red).font(.caption)}
             } footer:{Text("Changes are saved on this device first and synchronized with Google Sheets when online.")}
         }
         .navigationTitle(existing ? "Edit transaction":target.household ? "Household expense":"New transaction")
@@ -117,19 +116,21 @@ struct TransactionEditor:View {
     func save(){
         let trimmed=item.trimmingCharacters(in:.whitespacesAndNewlines)
         let raw=amount.trimmingCharacters(in:.whitespacesAndNewlines)
+        let trimmedCategory=category.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !trimmed.isEmpty,trimmed.count<=500 else{validation="Enter an item name (up to 500 characters).";return}
         guard raw.range(of:"^[0-9]+(\\.[0-9]{1,2})?$",options:.regularExpression) != nil,
               let value=Double(raw),value.isFinite,value>0,value<=90_000_000_000 else{validation="Enter a positive amount with up to two decimal places.";return}
-        guard category.count<=150,category != "Starting Balance",description.count<=5000 else{validation="Invalid category or description.";return}
-        let dt=LedgerDate.formatter("yyyy-MM-dd").string(from:date)
+        guard trimmedCategory.count<=150,trimmedCategory != "Starting Balance",description.count<=5000 else{validation="Invalid category or description.";return}
+        let dt=LedgerDate.format(date,format:"yyyy-MM-dd")
         let op:Mutation
         switch target {
         case .personal(let t):
-            op=Mutation(action:t==nil ? "app.add":"app.edit",targetId:t?.id,revision:t?.revision,date:dt,item:trimmed,amount:value,kind:kind,description:description,category:category.trimmingCharacters(in:.whitespacesAndNewlines))
+            op=Mutation(action:t==nil ? "app.add":"app.edit",targetId:t?.id,revision:t?.revision,date:dt,item:trimmed,amount:value,kind:kind,description:description,category:trimmedCategory)
         case .household(let h):
             op=Mutation(action:h==nil ? "app.householdAdd":"app.householdEdit",targetId:h?.id,revision:h?.revision,date:dt,item:trimmed,amount:value)
         }
         if store.enqueue(op){dismiss()}
+        else{validation=store.error.isEmpty ? "Could not save transaction." : store.error}
     }
     func remove(){
         let op:Mutation
@@ -138,6 +139,7 @@ struct TransactionEditor:View {
         case .household(let h):guard let h else{return};op=Mutation(action:"app.householdDelete",targetId:h.id,revision:h.revision)
         }
         if store.enqueue(op){dismiss()}
+        else{validation=store.error.isEmpty ? "Could not queue deletion." : store.error}
     }
 }
 struct SettingsView:View {
@@ -148,6 +150,14 @@ struct SettingsView:View {
     @State private var loaded=false
     @State private var discardID:String?
     @State private var showDiscard=false
+    private var appVersion:String {
+        let info=Bundle.main.infoDictionary
+        let short=info?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        if let build=info?["CFBundleVersion"] as? String,!build.isEmpty {
+            return "\(short) (\(build))"
+        }
+        return short
+    }
     var body:some View{
         Form {
             Section {
@@ -155,19 +165,29 @@ struct SettingsView:View {
                 SecureField("Existing 64-character API key",text:$key).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button(store.configured ? "Test and update connection":"Connect"){
                     Task{await store.connect(url:address,apiKey:key);if store.error.isEmpty{key=""}}
-                }.disabled(store.syncing || address.isEmpty || key.isEmpty || store.queued>0)
+                }.disabled(store.syncing || address.isEmpty || key.isEmpty || (store.queued>0 && address.trimmingCharacters(in:.whitespacesAndNewlines) != store.endpoint))
                 if store.configured {Label("Connected",systemImage:"checkmark.circle").foregroundStyle(.teal)}
             } header:{Text("Google Sheets connection")} footer:{Text("Enter the web app URL and key from your own Apps Script deployment. The key is stored in Keychain, not the source repository.")}
             Section("Synchronization"){
                 SyncIndicator()
                 if !store.notice.isEmpty{Text(store.notice).font(.footnote).foregroundStyle(.secondary)}
-                Button("Sync now"){Task{await store.sync()}}.disabled(!store.configured || store.syncing || !store.online)
+                Button("Sync now"){Task{await store.sync(force:true)}}.disabled(!store.configured || store.syncing || !store.online)
             }
             if !store.state.queue.isEmpty {
                 Section("Pending operations"){
                     ForEach(store.state.queue){m in
-                        HStack{
-                            VStack(alignment:.leading){Text(m.item ?? (m.isDelete ? "Delete transaction":"Edit transaction"));Text(m.action).font(.caption).foregroundStyle(.secondary)}
+                        let failed=store.failedOperationId==m.id
+                        HStack(alignment:.top){
+                            VStack(alignment:.leading,spacing:4){
+                                HStack(spacing:6){
+                                    Text(m.label).font(.subheadline.weight(.medium))
+                                    SyncBadge(text:failed ? "Failed" : "Queued",color:failed ? .red : .orange)
+                                }
+                                Text(m.action).font(.caption).foregroundStyle(.secondary)
+                                if failed && !store.error.isEmpty {
+                                    Text(store.error).font(.caption2).foregroundStyle(.red)
+                                }
+                            }
                             Spacer()
                             Button(role:.destructive){discardID=m.id;showDiscard=true}label:{Image(systemName:"trash")}.buttonStyle(.borderless).disabled(store.syncing)
                         }
@@ -176,7 +196,7 @@ struct SettingsView:View {
                 }
             }
             Section("About"){
-                LabeledContent("Version",value:"1.1.0")
+                LabeledContent("Version",value:appVersion)
                 Text("Appearance follows your iPhone. Local cache and queue are kept on this device. Sync resumes when the app is active; iOS may suspend it while closed.").font(.footnote).foregroundStyle(.secondary)
                 Text("LiveContainer guest apps share the host sandbox; use only apps you trust.").font(.footnote).foregroundStyle(.secondary)
             }

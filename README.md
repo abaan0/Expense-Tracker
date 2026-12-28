@@ -1,4 +1,4 @@
-# Ledger for iOS — v1.1.0
+# Ledger for iOS — v1.2.0
 Native iPhone expense tracker built with SwiftUI, Swift Charts and GitHub Actions.
 Google Sheets stays the source of truth. No endpoint, key, personal records or spreadsheet ID is included.
 
@@ -30,6 +30,15 @@ app writes when network responses are lost. Existing Shortcut routes remain unch
 An edit can be rejected if the row changed or contains formulas. Review the sheet and discard the
 stale queued operation from Settings only after verifying whether it was applied, then add/edit again.
 
+## Update to v1.2.0
+- Clearer sync error handling with categorized hints, failing-item labels, best-effort refresh on conflict or partial progress, and inline Queued/Failed badges in Settings.
+- More reliable networking with a dedicated ephemeral URLSession, clearer HTTP/network error messages, a single retry for transient drops on idempotent requests only, and Keychain rollback on local persist failure.
+- Faster syncing: drains queued operations before a single snapshot refresh (`N + 1` instead of `2N + 1`), auto-syncs only on offline-to-online transitions, throttles empty periodic syncs, and skips auto-retrying permanent errors.
+- Shows last synced time (IST) in the sync indicator and Settings, and displays Pending sync / Sync failed badges across rows and the transaction detail sheet.
+- Adds a category filter dropdown and Reset filters button in Transactions, an accessibility label on the Add button, and readable `Jan`–`Dec` labels on the Analytics bar chart.
+- Reads the app version dynamically from `Info.plist` in Settings.
+- No backend update is needed if the v1.0.1 backend is already deployed.
+
 ## Update to v1.1.0
 - Item suggestions use existing personal or household history locally; choosing a personal item
   fills a previously consistent category only when the category field is blank.
@@ -51,11 +60,14 @@ Download the versioned IPA from GitHub Releases and update the existing LiveCont
 without clearing its data. Sync pending operations first.
 
 ## Releases
-Each new marketing version merged to main is tested and built by GitHub Actions. Only
-after a successful signed-disabled iPhone build and packaging check is a GitHub Release
-published, with the versioned IPA and matching ExpenseAppAPI.gs. A release for an existing
-version is never overwritten. Keep the version in project.yml and Settings consistent and
-add release notes under ReleaseNotes/vX.Y.Z.md. Build artifacts remain available in Actions as a fallback.
+Pull requests targeting `main` automatically run model tests, backend tests, `xcodegen`, the
+signed-disabled iOS Release compile, and IPA packaging checks without publishing a release.
+The CI version check validates `MARKETING_VERSION` and numeric `CURRENT_PROJECT_VERSION` in
+`project.yml` and fails if `App/Editor.swift` hardcodes a numeric `Version` value.
+Each new marketing version merged to `main` publishes a GitHub Release only after the build
+and packaging check succeed, attaching the versioned IPA and matching `ExpenseAppAPI.gs`.
+A release for an existing version is never overwritten. Add release notes under
+`ReleaseNotes/vX.Y.Z.md`. Build artifacts remain available in Actions as a fallback.
 
 ## Update from v1.0
 Replace only the existing ExpenseAppAPI.gs in your Apps Script project with the updated file

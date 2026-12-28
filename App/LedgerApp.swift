@@ -24,7 +24,7 @@ struct RootView:View {
                 AnalyticsView(month:$month)
             }.tabItem{Label("Analytics",systemImage:"chart.bar.xaxis")}
             NavigationStack {
-                HouseholdView(edit:{editor = .household($0)},add:{editor = .household(nil)})
+                HouseholdView(edit:{editor = .household($0)},add:{editor = .household(nil)},settings:{settings=true})
             }.tabItem{Label("Household",systemImage:"person.2")}
         }
         .sheet(isPresented:$settings){NavigationStack{SettingsView()}}
@@ -59,9 +59,8 @@ struct MonthNavigation:View {
         }.buttonStyle(.borderless)
     }
     func shift(_ n:Int){
-        let f=LedgerDate.formatter("yyyy-MM-dd")
         var cal=Calendar(identifier:.gregorian);cal.timeZone=TimeZone(identifier:"Asia/Kolkata")!
-        if let d=f.date(from:month+"-01"),let target=cal.date(byAdding:.month,value:n,to:d){month=LedgerDate.formatter("yyyy-MM").string(from:target)}
+        if let d=LedgerDate.parse(month+"-01",format:"yyyy-MM-dd"),let target=cal.date(byAdding:.month,value:n,to:d){month=LedgerDate.format(target,format:"yyyy-MM")}
     }
 }
 struct Panel<Content:View>:View {
@@ -73,18 +72,44 @@ struct Panel<Content:View>:View {
             .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
 }
+struct SyncBadge:View {
+    let text:String
+    let color:Color
+    var body:some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal,7)
+            .padding(.vertical,2)
+            .background(color.opacity(0.14),in:Capsule())
+    }
+}
 struct SyncIndicator:View {
     @EnvironmentObject var store:LedgerStore
+    var openSettings:(()->Void)?=nil
     var body:some View {
         VStack(alignment:.leading,spacing:6){
             HStack(spacing:6){
                 if store.syncing {ProgressView().controlSize(.small)}
                 else {Image(systemName:store.online ? (store.queued>0 || !store.error.isEmpty ? "clock" : "checkmark.icloud") : "wifi.slash")}
-                Text(!store.configured ? "Not connected":store.syncing ? "Syncing…" : store.queued>0 ? "\(store.queued) waiting to sync" : !store.online ? "Offline · cached data" : !store.error.isEmpty ? "Sync needs attention" : store.snapshot.serverTime.isEmpty ? "Waiting for first sync" : "Synced")
+                VStack(alignment:.leading,spacing:2){
+                    Text(!store.configured ? "Not connected":store.syncing ? "Syncing…" : store.queued>0 ? "\(store.queued) waiting to sync" : !store.online ? "Offline · cached data" : !store.error.isEmpty ? "Sync needs attention" : store.snapshot.serverTime.isEmpty ? "Waiting for first sync" : "Synced")
+                    if store.configured,let lastSynced=LedgerDate.lastSynced(store.snapshot.serverTime) {
+                        Text("Last synced: \(lastSynced)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
-                if store.configured {Button("Refresh"){Task{await store.sync()}}.disabled(store.syncing || !store.online)}
+                if store.configured {Button("Refresh"){Task{await store.sync(force:true)}}.disabled(store.syncing || !store.online)}
             }.font(.caption).foregroundStyle(.secondary)
-            if !store.error.isEmpty {Text(store.error).font(.caption).foregroundStyle(.red)}
+            if !store.error.isEmpty {
+                Text(store.error).font(.caption).foregroundStyle(.red)
+                if let hint=store.errorKind?.userHint {
+                    Text(hint).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let openSettings,(store.queued>0 || store.errorKind == .auth) {
+                Button("Review in Settings",action:openSettings).font(.caption.weight(.semibold))
+            }
         }
     }
 }
@@ -97,7 +122,7 @@ struct Dashboard:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
-                SyncIndicator()
+                SyncIndicator(openSettings:settings)
                 if !store.configured {
                     Panel {
                         Image(systemName:"link.circle.fill").font(.system(size:38)).foregroundStyle(.teal)
@@ -135,7 +160,7 @@ struct Dashboard:View {
                     }
                     Panel {
                         HStack{Text("Recent activity").font(.headline);Spacer();Text(LedgerDate.monthLabel(month)).font(.caption).foregroundStyle(.secondary)}
-                        let recent=rows.sorted{$0.date>$1.date}.prefix(5)
+                        let recent=rows.sorted{($0.date,$0.id)>($1.date,$1.id)}.prefix(5)
                         if recent.isEmpty{Text("No transactions in this month.").foregroundStyle(.secondary)}
                         ForEach(Array(recent)){t in TransactionRow(t:t)}
                     }
@@ -148,7 +173,7 @@ struct Dashboard:View {
         }
         .navigationTitle("Overview")
         .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button(action:settings){Image(systemName:"gearshape").accessibilityLabel("Settings")}}}
-        .refreshable{await store.sync()}
+        .refreshable{await store.sync(force:true)}
     }
 }
 // Insets reserve scrollable space instead of covering the final row.
@@ -174,6 +199,7 @@ struct Metric:View {
     var body: some View {VStack(alignment:.leading,spacing:5){Text(title).font(.caption).foregroundStyle(.secondary);Text(inr(amount)).font(.title2.bold()).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.6)}}
 }
 struct TransactionRow:View {
+    @EnvironmentObject var store:LedgerStore
     let t:Transaction
     var body:some View {
         HStack(spacing:12) {
@@ -185,7 +211,13 @@ struct TransactionRow:View {
                 Text(t.item.isEmpty ? "Untitled":t.item).font(.subheadline.weight(.medium)).lineLimit(2)
                 Text((t.category.isEmpty ? "Uncategorized":t.category)+" · "+LedgerDate.pretty(t.date))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                if t.source=="History" {Text("Archive").font(.caption2).foregroundStyle(.secondary)}
+                if t.source=="History" || store.isPending(t.id) {
+                    HStack(spacing:6){
+                        if t.source=="History" {Text("Archive").font(.caption2).foregroundStyle(.secondary)}
+                        if store.isFailedRow(t.id) {SyncBadge(text:"Sync failed",color:.red)}
+                        else if store.isPending(t.id) {SyncBadge(text:"Pending sync",color:.orange)}
+                    }
+                }
             }
             Spacer()
             VStack(alignment:.trailing,spacing:4){
@@ -298,11 +330,26 @@ struct TransactionsView:View {
     @State private var search=""
     @State private var all=false
     @State private var filter="All"
+    @State private var categoryFilter=""
     @State private var detail:Transaction?
+    var availableCategories:[String]{
+        let scoped=store.snapshot.transactions.filter{all || $0.reportMonth==month}
+        var list=LedgerMath.availableCategories(scoped)
+        if !categoryFilter.isEmpty && !list.contains(categoryFilter) {
+            list.append(categoryFilter)
+            list.sort {
+                let cmp=$0.localizedCaseInsensitiveCompare($1)
+                return cmp == .orderedSame ? $0 < $1 : cmp == .orderedAscending
+            }
+        }
+        return list
+    }
+    var hasActiveFilters:Bool { all || filter != "All" || !categoryFilter.isEmpty || !search.isEmpty }
     var filtered:[Transaction]{
         store.snapshot.transactions.filter{t in
             (all || t.reportMonth==month) &&
             (filter=="All" || filter=="Expenses" && t.expense>0 || filter=="Income" && t.income>0) &&
+            (categoryFilter.isEmpty || LedgerMath.categoryName(t)==categoryFilter) &&
             (search.isEmpty || [t.item,t.category,t.description].contains{ $0.localizedCaseInsensitiveContains(search) })
         }.sorted {($0.date,$0.id)>($1.date,$1.id)}
     }
@@ -312,6 +359,13 @@ struct TransactionsView:View {
                 Toggle("All dates (including archive)",isOn:$all)
                 if !all{MonthNavigation(month:$month)}
                 Picker("Type",selection:$filter){ForEach(["All","Expenses","Income"],id:\.self){Text($0)}}.pickerStyle(.segmented)
+                Picker("Category",selection:$categoryFilter){
+                    Text("All categories").tag("")
+                    ForEach(availableCategories,id:\.self){c in Text(c).tag(c)}
+                }.pickerStyle(.menu)
+                if hasActiveFilters {
+                    Button("Reset filters"){all=false;filter="All";categoryFilter="";search=""}
+                }
             }
             Section("\(filtered.count) transactions") {
                 if filtered.isEmpty{Text("No matching transactions.").foregroundStyle(.secondary)}
@@ -322,9 +376,31 @@ struct TransactionsView:View {
         }
         .navigationTitle("Transactions")
         .searchable(text:$search,prompt:"Find an item or category")
-        .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button(action:add){Image(systemName:"plus")}.disabled(!store.configured)}}
-        .refreshable{await store.sync()}
-        .sheet(item:$detail){t in NavigationStack{List{Section("Transaction"){LabeledContent("Item",value:t.item);LabeledContent("Date",value:LedgerDate.pretty(t.date));LabeledContent("Expense",value:inr(t.expense));LabeledContent("Income",value:inr(t.income));LabeledContent("Category",value:t.category);LabeledContent("Description",value:t.description);LabeledContent("Source",value:t.source)};Text("Archived, opening-balance, unusual, or unsynced entries are protected from changes.").font(.footnote).foregroundStyle(.secondary)}.navigationTitle("Details").toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){detail=nil}}}}}
+        .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button(action:add){Image(systemName:"plus")}.accessibilityLabel("Add transaction").disabled(!store.configured)}}
+        .refreshable{await store.sync(force:true)}
+        .sheet(item:$detail){t in
+            NavigationStack{
+                List{
+                    Section("Transaction"){
+                        LabeledContent("Item",value:t.item)
+                        LabeledContent("Date",value:LedgerDate.pretty(t.date))
+                        LabeledContent("Expense",value:inr(t.expense))
+                        LabeledContent("Income",value:inr(t.income))
+                        LabeledContent("Category",value:t.category)
+                        LabeledContent("Description",value:t.description)
+                        LabeledContent("Source",value:t.source)
+                        if store.isFailedRow(t.id) {
+                            LabeledContent("Sync"){SyncBadge(text:"Sync failed",color:.red)}
+                        } else if store.isPending(t.id) {
+                            LabeledContent("Sync"){SyncBadge(text:"Pending sync",color:.orange)}
+                        }
+                    }
+                    Text("Archived, opening-balance, unusual, or unsynced entries are protected from changes.").font(.footnote).foregroundStyle(.secondary)
+                }
+                .navigationTitle("Details")
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){detail=nil}}}
+            }
+        }
     }
 }
 struct AnalyticsView:View {
@@ -342,9 +418,12 @@ struct AnalyticsView:View {
                 Panel {
                     Text("Income vs spending · "+String(month.prefix(4))).font(.headline)
                     Chart(LedgerMath.months(store.snapshot.transactions,year:String(month.prefix(4)))) {m in
-                        BarMark(x:.value("Month",String(m.month.suffix(2))),y:.value("Amount",m.income)).foregroundStyle(by:.value("Type","Income")).position(by:.value("Type","Income"))
-                        BarMark(x:.value("Month",String(m.month.suffix(2))),y:.value("Amount",m.expense)).foregroundStyle(by:.value("Type","Spent")).position(by:.value("Type","Spent"))
-                    }.chartForegroundStyleScale(["Income":Color.teal,"Spent":Color.orange]).frame(height:220)
+                        BarMark(x:.value("Month",LedgerDate.shortMonthLabel(m.month)),y:.value("Amount",m.income)).foregroundStyle(by:.value("Type","Income")).position(by:.value("Type","Income"))
+                        BarMark(x:.value("Month",LedgerDate.shortMonthLabel(m.month)),y:.value("Amount",m.expense)).foregroundStyle(by:.value("Type","Spent")).position(by:.value("Type","Spent"))
+                    }
+                    .chartForegroundStyleScale(["Income":Color.teal,"Spent":Color.orange])
+                    .chartXAxis{AxisMarks(values:.automatic){_ in AxisValueLabel().font(.caption2)}}
+                    .frame(height:220)
                     Text("Opening balances and historical carryovers excluded. Older months may be incomplete.").font(.caption).foregroundStyle(.secondary)
                 }
                 if let comparison=LedgerMath.spendingComparison(store.snapshot.transactions,month:month) {
@@ -354,13 +433,14 @@ struct AnalyticsView:View {
                 let missing=store.snapshot.transactions.filter{!$0.opening && $0.reportMonth.isEmpty}.count
                 if missing>0{Text("\(missing) transactions have no reporting month. Find them in All dates; they are excluded from monthly charts.").font(.caption).foregroundStyle(.secondary)}
             }.padding(16)
-        }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle("Analytics").refreshable{await store.sync()}
+        }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle("Analytics").refreshable{await store.sync(force:true)}
     }
 }
 struct HouseholdView:View {
     @EnvironmentObject var store:LedgerStore
     let edit:(HouseholdEntry)->Void
     let add:()->Void
+    let settings:()->Void
     @State private var showPaid=false
     @State private var confirm=false
     @State private var selectedRequest=""
@@ -412,13 +492,13 @@ struct HouseholdView:View {
                 Toggle("Show individual paid expenses",isOn:$showPaid)
                 if showPaid {ForEach(entries.filter{$0.status=="Paid"}.sorted{$0.date>$1.date}){HouseholdRow(h:$0)}}
             }
-            Section{SyncIndicator()}
+            Section{SyncIndicator(openSettings:settings)}
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
             if store.configured {PinnedAddButton(title:"Add household expense",action:add)}
         }
         .navigationTitle("Household")
-        .refreshable{await store.sync()}
+        .refreshable{await store.sync(force:true)}
         .alert("Mark \(selectedAmount) as paid?",isPresented:$confirm){
             Button("Cancel",role:.cancel){}
             Button("Confirm payment"){Task{if let result=await store.householdAction("household.settle",requestID:selectedRequest){message=result.message ?? "Payment confirmed"}}}
@@ -426,10 +506,16 @@ struct HouseholdView:View {
     }
 }
 struct HouseholdRow:View {
+    @EnvironmentObject var store:LedgerStore
     let h:HouseholdEntry
     var body:some View{
         HStack{
-            VStack(alignment:.leading,spacing:5){Text(h.item).font(.subheadline.weight(.medium));Text(LedgerDate.pretty(h.date)+" · "+h.status).font(.caption).foregroundStyle(.secondary)}
+            VStack(alignment:.leading,spacing:5){
+                Text(h.item).font(.subheadline.weight(.medium))
+                Text(LedgerDate.pretty(h.date)+" · "+h.status).font(.caption).foregroundStyle(.secondary)
+                if store.isFailedRow(h.id) {SyncBadge(text:"Sync failed",color:.red)}
+                else if store.isPending(h.id) {SyncBadge(text:"Pending sync",color:.orange)}
+            }
             Spacer();Text(inr(h.amount)).font(.subheadline.weight(.semibold))
         }
     }

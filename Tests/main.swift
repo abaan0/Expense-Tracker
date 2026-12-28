@@ -68,3 +68,49 @@ var feb=tx("feb","Expenses","2027-02",10,0);feb.date="2027-02-28"
 let shortMonth=LedgerMath.spendingComparison([march,feb],month:"2027-03",today:"2027-03-30")!
 precondition(shortMonth.currentExpense==0 && shortMonth.previousExpense==10)
 print("Item suggestions, category drill-down and comparable month periods passed")
+
+// Pending IDs track both personal and household queued operations by effective ID.
+let addPersonal=Mutation(action:"app.add",date:"2026-12-28",item:"Tea",amount:20,kind:"expense")
+let editPersonal=Mutation(action:"app.edit",targetId:"p:abc",revision:"r",date:"2026-12-28",item:"Tea",amount:25,kind:"expense")
+let addHousehold=Mutation(action:"app.householdAdd",date:"2026-12-28",item:"Milk",amount:60)
+let deleteHousehold=Mutation(action:"app.householdDelete",targetId:"h:xyz",revision:"r")
+let pending=LedgerMath.pendingIds([addPersonal,editPersonal,addHousehold,deleteHousehold])
+precondition(pending==Set(["p:"+addPersonal.operationId,"p:abc","h:"+addHousehold.operationId,"h:xyz"]))
+
+// Available categories are deduplicated, include Uncategorized, and sort case-insensitively.
+var catA=tx("ca","Expenses","2026-12",10,0);catA.category="travel"
+var catB=tx("cb","Expenses","2026-12",10,0);catB.category="Food"
+var catC=tx("cc","Expenses","2026-12",10,0);catC.category=""
+var catD=tx("cd","Expenses","2026-12",10,0);catD.category="Food"
+precondition(LedgerMath.availableCategories([catA,catB,catC,catD])==["Food","travel","Uncategorized"])
+precondition(LedgerMath.availableCategories([]).isEmpty)
+
+// Short month labels and IST last-synced formatting.
+precondition(LedgerDate.shortMonthLabel("2026-01")=="Jan")
+precondition(LedgerDate.shortMonthLabel("2026-09")=="Sep")
+precondition(LedgerDate.shortMonthLabel("2026-12")=="Dec")
+precondition(LedgerDate.shortMonthLabel("2026-13")=="2026-13")
+precondition(LedgerDate.shortMonthLabel("invalid")=="invalid")
+precondition(LedgerDate.lastSynced("2026-12-28T11:30:00Z",today:"2026-12-28")=="Today, 5:00 PM")
+precondition(LedgerDate.lastSynced("2026-12-27T11:30:00.456Z",today:"2026-12-28")=="27 Dec, 5:00 PM")
+precondition(LedgerDate.lastSynced("2025-12-27T11:30:00Z",today:"2026-12-28")=="27 Dec 2025, 5:00 PM")
+precondition(LedgerDate.lastSynced("",today:"2026-12-28")==nil)
+precondition(LedgerDate.lastSynced("not-a-date",today:"2026-12-28")==nil)
+
+// Sync error classification and hints.
+precondition(SyncErrorKind.classify("Authentication failed (HTTP 401). Check your API key in Settings.")==.auth)
+precondition(SyncErrorKind.classify("Access denied (HTTP 403).")==.auth)
+precondition(SyncErrorKind.classify("Unauthorized API key")==.auth)
+precondition(SyncErrorKind.classify("Conflict: transaction changed or is protected. Refresh and review.")==.conflict)
+precondition(SyncErrorKind.classify("Conflict: new transaction row is no longer empty.")==.conflict)
+precondition(SyncErrorKind.classify("Protected formula in transaction row. Edit in Sheets instead.")==.rejected)
+precondition(SyncErrorKind.classify("Invalid category.")==.rejected)
+precondition(SyncErrorKind.classify("No internet connection. Changes stay saved on this device.")==.network)
+precondition(SyncErrorKind.classify("Request timed out.")==.network)
+precondition(SyncErrorKind.classify("Network connection was lost during sync.")==.network)
+precondition(SyncErrorKind.classify("Server error (HTTP 503). Try again shortly.")==.server)
+precondition(SyncErrorKind.classify("Unexpected server response.")==.server)
+for kind in [SyncErrorKind.auth,.network,.conflict,.rejected,.server] {
+    precondition(!kind.userHint.isEmpty)
+}
+print("v1.2.0 sync, pending, category filter and date formatting tests passed")
