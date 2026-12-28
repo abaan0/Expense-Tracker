@@ -1,4 +1,4 @@
-# Ledger for iOS — v1.0.1
+# Ledger for iOS — v1.0.2
 Native iPhone expense tracker built with SwiftUI, Swift Charts and GitHub Actions.
 Google Sheets stays the source of truth. No endpoint, key, personal records or spreadsheet ID is included.
 
@@ -29,6 +29,19 @@ The app uses transaction revision checks, a lock and atomic operation receipts t
 app writes when network responses are lost. Existing Shortcut routes remain unchanged.
 An edit can be rejected if the row changed or contains formulas. Review the sheet and discard the
 stale queued operation from Settings only after verifying whether it was applied, then add/edit again.
+
+## Update to v1.0.2
+The Add transaction and Add household expense buttons stay above the tab bar while you scroll.
+If the v1.0.1 backend is already deployed, no Apps Script changes are required for this update.
+Download the versioned IPA from GitHub Releases and update the existing LiveContainer guest
+without clearing its data. Sync pending operations first.
+
+## Releases
+Each new marketing version merged to main is tested and built by GitHub Actions. Only
+after a successful signed-disabled iPhone build and packaging check is a GitHub Release
+published, with the versioned IPA and matching ExpenseAppAPI.gs. A release for an existing
+version is never overwritten. Keep the version in project.yml and Settings consistent and
+add release notes under ReleaseNotes/vX.Y.Z.md. Build artifacts remain available in Actions as a fallback.
 
 ## Update from v1.0
 Replace only the existing ExpenseAppAPI.gs in your Apps Script project with the updated file

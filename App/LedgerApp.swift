@@ -136,15 +136,34 @@ struct Dashboard:View {
                         if recent.isEmpty{Text("No transactions in this month.").foregroundStyle(.secondary)}
                         ForEach(Array(recent)){t in TransactionRow(t:t)}
                     }
-                    Button(action:add){Label("Add transaction",systemImage:"plus").font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)}
-                        .buttonStyle(.borderedProminent)
                 }
             }.padding(16)
         }
         .background(Color(uiColor:.systemGroupedBackground))
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if store.configured {PinnedAddButton(title:"Add transaction",action:add)}
+        }
         .navigationTitle("Overview")
         .toolbar{ToolbarItem(placement:.navigationBarTrailing){Button(action:settings){Image(systemName:"gearshape").accessibilityLabel("Settings")}}}
         .refreshable{await store.sync()}
+    }
+}
+// Insets reserve scrollable space instead of covering the final row.
+private struct PinnedAddButton:View {
+    let title:String
+    let action:()->Void
+    var body:some View {
+        Button(action:action) {
+            Label(title,systemImage:"plus")
+                .font(.headline)
+                .frame(maxWidth:.infinity)
+                .padding(.vertical,8)
+        }
+        .buttonStyle(.borderedProminent)
+        .padding(.horizontal,16)
+        .padding(.vertical,8)
+        .frame(maxWidth:.infinity)
+        .background(.bar)
     }
 }
 struct Metric:View {
@@ -283,7 +302,6 @@ struct HouseholdView:View {
                     Text(inr(LedgerMath.money(unpaid.map(\.amount)))).font(.system(size:36,weight:.bold,design:.rounded)).foregroundStyle(.teal)
                     HStack{Text("\(unpaid.count) unpaid expenses");Spacer();Text("Requested: "+inr(LedgerMath.money(requested.map(\.amount))))}.font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,12)
-                Button(action:add){Label("Add household expense",systemImage:"plus.circle")}.disabled(!store.configured)
                 Button {
                     Task {
                         if let result=await store.householdAction("household.summary") {
@@ -319,6 +337,9 @@ struct HouseholdView:View {
                 if showPaid {ForEach(entries.filter{$0.status=="Paid"}.sorted{$0.date>$1.date}){HouseholdRow(h:$0)}}
             }
             Section{SyncIndicator()}
+        }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if store.configured {PinnedAddButton(title:"Add household expense",action:add)}
         }
         .navigationTitle("Household")
         .refreshable{await store.sync()}
