@@ -1,7 +1,8 @@
 // Mock Apps Script + Sheets for deterministic tests. No live financial data.
 const vm=require('node:vm'), fs=require('node:fs'), assert=require('node:assert/strict'), crypto=require('node:crypto');
 const calls=[];
-const sheet={getSheetId:()=>1,getMaxRows:()=>100,getRange:()=>({getFormulas:()=>[[]]})};
+let rowFormulas=[], rowValues=[];
+const sheet={getSheetId:()=>1,getMaxRows:()=>100,getRange:()=>({getFormulas:()=>[rowFormulas],getValues:()=>[rowValues]})};
 const receipt={getSheetId:()=>2,getDataRange:()=>({getValues:()=>[['Operation ID','Action','Digest','Created UTC']]})};
 const tabs={'Expenses':sheet,'History':sheet,'Household Expenses':sheet,'App Sync Receipts':receipt};
 const values={
@@ -28,7 +29,13 @@ assert.equal(run({action:'app.snapshot',api_key:'bad'}).ok,false);
 assert.throws(()=>ctx.eaSerial_('2026-02-30'));
 const op='edecba41-1414-4321-9999-123456789abc';
 const add={action:'app.add',operationId:op,item:'Dinner',date:'2026-12-28',kind:'expense',amount:40,category:''};
+// Production-style next row has a blank TODAY date template and a balance formula.
+rowFormulas=['=IF(B3="","",TODAY())','','','','=ARRAYFORMULA(...)'];
+rowValues=['','','','',''];
 assert.equal(run(add).ok,true);
+const dateWrite=calls[0].find(x=>x.updateCells?.start.columnIndex===0).updateCells;
+assert.equal(dateWrite.start.rowIndex,2);
+assert.equal(dateWrite.rows[0].values[0].userEnteredValue.numberValue,ctx.eaSerial_(add.date));
 assert.equal(calls.length,1);
 assert.equal(calls[0].at(-1).appendCells.sheetId,2);
 assert(calls[0].filter(x=>x.updateCells).every(x=>x.updateCells.start.columnIndex!==4));
@@ -38,10 +45,33 @@ assert.equal(run(add).message,'Already saved');
 assert.equal(calls.length,1);
 assert.equal(run({...add,amount:41}).ok,false);
 assert.equal(calls.length,1);
+// Unknown formulas and nonempty rows still reject the entire write.
+const second={...add,operationId:'edecba41-1414-4321-9999-123456789abe'};
+rowFormulas=['=SOME_OTHER_FORMULA()'];
+assert.equal(run(second).ok,false);
+rowFormulas=['=IF(B3="","",TODAY())','','=1+1'];
+assert.equal(run(second).ok,false);
+rowFormulas=['=IF(B3="","",TODAY())'];
+rowValues=['','Changed by another writer'];
+assert.equal(run(second).ok,false);
+assert.equal(calls.length,1);
+rowValues=[];
+rowFormulas=[];
 assert.equal(run({action:'app.delete',operationId:'edecba41-1414-4321-9999-123456789abd',id:'p:T1',revision:'stale'}).ok,false);
 const snapshot=run({action:'app.snapshot'});
 const row=snapshot.transactions.find(t=>t.id==='p:T1');
 assert.equal(run({action:'app.delete',operationId:'edecba41-1414-4321-9999-123456789abd',id:row.id,revision:row.revision}).ok,true);
 assert.equal(calls.length,2);
 assert(calls[1].filter(x=>x.updateCells).every(x=>x.updateCells.start.columnIndex!==4));
-console.log('Backend auth, snapshot, history, atomic receipts, retries and conflict checks passed');
+// Household add proceeds independently once the personal operation has been acknowledged.
+const household={action:'app.householdAdd',operationId:'edecba41-1414-4321-9999-123456789abf',item:'Laundry',amount:25,date:'2026-12-28'};
+assert.equal(run(household).ok,true);
+assert.equal(calls.length,3);
+const householdWrite=calls[2].filter(x=>x.updateCells);
+assert.deepEqual(Array.from(householdWrite,x=>x.updateCells.start.columnIndex),[0,1,5]);
+assert.equal(calls[2].at(-1).appendCells.sheetId,2);
+const householdDigest=ctx.eaHash_([household.action,'','',household.date,household.item,household.amount,'','','']);
+receipt.getDataRange=()=>({getValues:()=>[['Operation ID','Action','Digest','Created UTC'],[household.operationId,household.action,householdDigest,'']]});
+assert.equal(run(household).message,'Already saved');
+assert.equal(calls.length,3);
+console.log('Backend auth, snapshots, date-template fix, protected formulas, household writes, atomic receipts, retries and conflicts passed');

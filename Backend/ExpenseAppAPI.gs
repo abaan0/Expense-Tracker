@@ -104,9 +104,23 @@ function eaPersonalRequests_(ledger,p,requests) {
     if(!target || target.revision!==p.revision || !target.editable) throw new Error('Conflict: transaction changed or is protected. Refresh and review.');
     row=target.row;
   } else { row=ledger.last+1; eaGrow_(sheet,row,requests); }
-  // Refuse to overwrite formulas (the balance formula in E is intentionally ignored).
-  const existingFormulas = row<=sheet.getMaxRows() ? sheet.getRange(row,1,1,8).getFormulas()[0] : [];
-  if ([0,1,2,3,5,6,7].some(i=>existingFormulas[i])) throw new Error('Protected formula in transaction row. Edit in Sheets instead.');
+  // Never touch the running balance in E. On a NEW, unused row only, the existing
+  // date template =IF(Bn="","",TODAY()) may be replaced by the chosen fixed date,
+  // as the existing Shortcut does. Never replace any other formula.
+  const range = row<=sheet.getMaxRows() ? sheet.getRange(row,1,1,8) : null;
+  const existingFormulas = range ? range.getFormulas()[0] : [];
+  const existingValues = range && p.action==='app.add' ? range.getValues()[0] : [];
+  const transactionColumns = [0,1,2,3,5,6,7];
+  const isNew = p.action==='app.add';
+  if (isNew && transactionColumns.some(i=>occupied_(existingValues[i]))) {
+    throw new Error('Conflict: new transaction row is no longer empty. Refresh and retry.');
+  }
+  const dateTemplate = '=IF(B'+row+'="","",TODAY())';
+  const replaceDateTemplate = isNew && existingFormulas[0] === dateTemplate &&
+    !transactionColumns.some(i=>occupied_(existingValues[i]));
+  if (transactionColumns.some(i=>existingFormulas[i] && !(i===0 && replaceDateTemplate))) {
+    throw new Error('Protected formula in transaction row. Edit in Sheets instead.');
+  }
   if(p.action==='app.delete') {
     // Clear only transaction fields, never the array formula in E or other columns.
     requests.push(cells_(sid,row,1,[{},{},{},{}]),cells_(sid,row,6,[{},{},{}])); return;
@@ -132,14 +146,19 @@ function eaHouseRequests_(sheet,rows,p,requests) {
     if(!target || target.status!=='Pending' || eaHousehold_([target])[0].revision!==p.revision) throw new Error('Conflict: only unchanged pending household expenses can be edited or deleted.');
     row=target.row;
   }
-  const existingFormulas = row<=sheet.getMaxRows() ? sheet.getRange(row,1,1,10).getFormulas()[0] : [];
+  const range = row<=sheet.getMaxRows() ? sheet.getRange(row,1,1,10) : null;
+  const existingFormulas = range ? range.getFormulas()[0] : [];
+  if(p.action==='app.householdAdd' && range && range.getValues()[0].some(occupied_)) {
+    throw new Error('Conflict: new household row is no longer empty. Refresh and retry.');
+  }
   if(existingFormulas.some(Boolean)) throw new Error('Protected formula in household row.');
   if(p.action==='app.householdDelete') {
     requests.push(cells_(sid,row,1,Array.from({length:10},()=>({})))); return;
   }
   const d=parseExpense_(p), cents=hhCents_(d.amount);
   requests.push(cells_(sid,row,1,[eaDateCell_(p.date)],'userEnteredValue,userEnteredFormat.numberFormat'),
-    cells_(sid,row,2,[textCell_(d.item.replace(/\s+/g,' ')),numberCell_(cents/100),textCell_('Pending'),{},textCell_(target?.id||p.operationId)]));
+    cells_(sid,row,2,[textCell_(d.item.replace(/\s+/g,' ')),numberCell_(cents/100),textCell_('Pending')]),
+    cells_(sid,row,6,[textCell_(target?.id||p.operationId)]));
 }
 function expenseAppPost_(p) {
   const lock=LockService.getScriptLock(); let locked=false;
