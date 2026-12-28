@@ -7,6 +7,7 @@ struct TransactionEditor:View {
     @State private var date:Date
     @State private var item:String
     @State private var amount:String
+    @FocusState private var amountFocused:Bool
     @State private var kind:String
     @State private var category:String
     @State private var description:String
@@ -26,17 +27,13 @@ struct TransactionEditor:View {
         _kind=State(initialValue:k);_category=State(initialValue:c);_description=State(initialValue:desc)
     }
     var existing:Bool {switch target{case .personal(let t):return t != nil;case .household(let h):return h != nil}}
-    var suggestions:[String] {
-        let exact=Set(store.snapshot.transactions.filter{$0.item.trimmingCharacters(in:.whitespacesAndNewlines).caseInsensitiveCompare(item.trimmingCharacters(in:.whitespacesAndNewlines)) == .orderedSame && !$0.category.isEmpty && !$0.opening}.map(\.category))
-        return exact.count==1 ? Array(exact):[]
-    }
     var body: some View {
         Form {
             if !target.household {
                 Section {Picker("Type",selection:$kind){Text("Expense").tag("expense");Text("Income").tag("income")}.pickerStyle(.segmented)}
             }
             Section("Details") {
-                HStack {Text("₹").font(.title2);TextField("0.00",text:$amount).font(.title2.bold()).keyboardType(.decimalPad)}
+                HStack {Text("₹").font(.title2);TextField("0.00",text:$amount).font(.title2.bold()).keyboardType(.decimalPad).focused($amountFocused)}
                 TextField("Item",text:$item).textInputAutocapitalization(.sentences)
                 DatePicker("Date",selection:$date,displayedComponents:.date)
                     .environment(\.timeZone,TimeZone(identifier:"Asia/Kolkata")!)
@@ -44,9 +41,6 @@ struct TransactionEditor:View {
             if !target.household {
                 Section("Category") {
                     TextField(kind=="expense" ? "Auto categorize if blank":"Category (optional)",text:$category)
-                    if let suggested=suggestions.first,category.isEmpty {
-                        Button("Use \(suggested)"){category=suggested}
-                    }
                     Menu {
                         Button("Automatic / uncategorized"){category=""}
                         ForEach(store.snapshot.categories,id:\.self){c in Button(c){category=c}}
@@ -65,6 +59,13 @@ struct TransactionEditor:View {
         }
         .navigationTitle(existing ? "Edit transaction":target.household ? "Household expense":"New transaction")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard !existing else {return}
+            // Wait for the new sheet to appear before requesting the keyboard.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else {return}
+            amountFocused=true
+        }
         .toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}}
         .alert("Delete this transaction?",isPresented:$confirmDelete){
             Button("Cancel",role:.cancel){}
@@ -133,7 +134,7 @@ struct SettingsView:View {
                 }
             }
             Section("About"){
-                LabeledContent("Version",value:"1.0")
+                LabeledContent("Version",value:"1.0.1")
                 Text("Appearance follows your iPhone. Local cache and queue are kept on this device. Sync resumes when the app is active; iOS may suspend it while closed.").font(.footnote).foregroundStyle(.secondary)
                 Text("LiveContainer guest apps share the host sandbox; use only apps you trust.").font(.footnote).foregroundStyle(.secondary)
             }
