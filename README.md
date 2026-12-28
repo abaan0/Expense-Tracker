@@ -1,0 +1,76 @@
+# Ledger for iOS — v1.0
+Native iPhone expense tracker built with SwiftUI, Swift Charts and GitHub Actions.
+Google Sheets stays the source of truth. No endpoint, key, personal records or spreadsheet ID is included.
+
+## Included
+- Overview: current active-ledger balance, monthly income/spending/net, categories and recent activity.
+- Searchable history with calendar month and type filters, including historical transactions.
+- Personal income/expense entry; edit/delete eligible active ledger rows.
+- Household pending expenses, add/edit/delete pending rows, copy reimbursement summary, confirm a request, payment history.
+- Durable offline queue, local cached snapshot, operation receipts and conflict checks.
+- Auto-sync on foreground, restoration of network connectivity and periodically while active.
+- Adaptive light/dark native interface, app icon, INR and IST dates.
+
+## Safety / semantics
+The active balance is SUM(Expenses income)-SUM(Expenses expense), matching your existing dashboard.
+History uses reporting month and only Record type = Transaction; archived carryovers and opening
+balances are not monthly income. Archived transactions and opening balances are protected (read-only);
+requested/paid household expenses are protected by your existing batch logic.
+Undated transactions can be viewed using the All dates filter, but are excluded from monthly statistics.
+There is no budget cap. Current balance is not a direct bank-account balance.
+The app uses eventual sync: queued local changes are projected into the dashboard; sync status is displayed.
+
+The iOS app stores the API key in Keychain and a cache/queue in its application support folder.
+LiveContainer guest apps do not have equivalent isolation to independently installed apps; use only
+trusted guest apps. A reinstall or clearing container data can lose unsynced changes. Sync before
+removing or updating your container. Auto-sync cannot be guaranteed after iOS suspends the app.
+Google Sheets manual edits are not protected by Apps Script locks; avoid concurrent manual changes.
+The app uses transaction revision checks, a lock and atomic operation receipts to prevent duplicate
+app writes when network responses are lost. Existing Shortcut routes remain unchanged.
+An edit can be rejected if the row changed or contains formulas. Review the sheet and discard the
+stale queued operation from Settings only after verifying whether it was applied, then add/edit again.
+
+## Stage 1 — Build IPA
+Create a new public empty GitHub repo (e.g. ios-expense-tracker).
+Extract this ZIP, open the folder containing project.yml in VS Code.
+Run:
+    git init
+    git add .
+    git commit -m "Initial Ledger iOS app"
+    git branch -M main
+    git remote add origin https://github.com/abaan0/ios-expense-tracker.git
+    git push -u origin main
+In GitHub Actions, open Build Ledger IPA. Download Ledger-IPA artifact after green tick.
+Extract Ledger.ipa and import into LiveContainer.
+No Mac subscription needed. IPA is unsigned; LiveContainer signs/runs it.
+
+## Stage 2 — Test copy
+Read Backend/INSTALL.txt. Make a copy of your Google Sheets and bind/copy the existing project
+including Code.gs, MammaExpenses.gs and DashboardV2.gs. Set the copy's SHEET_ID to the copy ID,
+configure a new test key, enable the Advanced Sheets service if missing, and deploy the copy.
+Do not connect to the production sheet until you finish the test checklist.
+The app uses the existing /exec URL and 64-character key entered at runtime in Settings.
+Do not share them in chat, commit them, or put them in a URL query string.
+
+## Stage 3 — Confirm behavior on copy
+1. Connect: compare current balance, month totals, historical month totals, and categories to the sheet.
+2. Add one expense and income; verify columns A-D,F-H, untouched balance array formula in E.
+3. Edit and delete test rows; verify only the targeted row is changed.
+4. Add two household expenses, copy summary, add another expense, settle previous request; verify
+   the new entry remains pending. Confirm payment appears grouped once.
+5. Airplane mode: add a transaction, reopen app, ensure it remains queued; turn internet on,
+   let the app sync, check exactly one corresponding row.
+6. Simulate competing change from Shortcut/Sheets, confirm stale edits refuse to overwrite.
+7. Check existing Shortcuts still add and summarize normally.
+8. Test dark/light mode and relaunch persistence in LiveContainer.
+
+## Stage 4 — Production
+After the copy passes, add the API module and route to the existing production project, run setup,
+redeploy a NEW VERSION of the existing deployment, enter production URL/key in app Settings.
+Ensure all test queue operations are synchronized or reviewed before switching endpoints.
+The app does not need rebuilding when the API URL/key changes.
+
+## Validation status
+Backend mock tests passed locally in Node.js. Swift tests and native compilation are configured
+in GitHub Actions; they must run on the Mac runner. Real Apps Script deployment, LiveContainer
+compatibility, Keychain behavior, and production integration are not verified yet.

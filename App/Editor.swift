@@ -1,0 +1,149 @@
+import SwiftUI
+
+struct TransactionEditor:View {
+    @EnvironmentObject var store:LedgerStore
+    @Environment(\.dismiss) var dismiss
+    let target:EditTarget
+    @State private var date:Date
+    @State private var item:String
+    @State private var amount:String
+    @State private var kind:String
+    @State private var category:String
+    @State private var description:String
+    @State private var confirmDelete=false
+    @State private var validation=""
+    init(target:EditTarget) {
+        self.target=target
+        var d="", i="", a=0.0, k="expense", c="", desc=""
+        switch target {
+        case .personal(let t):
+            if let t {d=t.date;i=t.item;k=t.income>0 ? "income":"expense";a=t.income>0 ? t.income:t.expense;c=t.category;desc=t.description}
+        case .household(let h):
+            if let h {d=h.date;i=h.item;a=h.amount}
+        }
+        _date=State(initialValue:LedgerDate.formatter("yyyy-MM-dd").date(from:d) ?? Date())
+        _item=State(initialValue:i);_amount=State(initialValue:a>0 ? String(format:"%.2f",locale:Locale(identifier:"en_US_POSIX"),a):"")
+        _kind=State(initialValue:k);_category=State(initialValue:c);_description=State(initialValue:desc)
+    }
+    var existing:Bool {switch target{case .personal(let t):return t != nil;case .household(let h):return h != nil}}
+    var suggestions:[String] {
+        let exact=Set(store.snapshot.transactions.filter{$0.item.trimmingCharacters(in:.whitespacesAndNewlines).caseInsensitiveCompare(item.trimmingCharacters(in:.whitespacesAndNewlines)) == .orderedSame && !$0.category.isEmpty && !$0.opening}.map(\.category))
+        return exact.count==1 ? Array(exact):[]
+    }
+    var body: some View {
+        Form {
+            if !target.household {
+                Section {Picker("Type",selection:$kind){Text("Expense").tag("expense");Text("Income").tag("income")}.pickerStyle(.segmented)}
+            }
+            Section("Details") {
+                HStack {Text("₹").font(.title2);TextField("0.00",text:$amount).font(.title2.bold()).keyboardType(.decimalPad)}
+                TextField("Item",text:$item).textInputAutocapitalization(.sentences)
+                DatePicker("Date",selection:$date,displayedComponents:.date)
+                    .environment(\.timeZone,TimeZone(identifier:"Asia/Kolkata")!)
+            }
+            if !target.household {
+                Section("Category") {
+                    TextField(kind=="expense" ? "Auto categorize if blank":"Category (optional)",text:$category)
+                    if let suggested=suggestions.first,category.isEmpty {
+                        Button("Use \(suggested)"){category=suggested}
+                    }
+                    Menu {
+                        Button("Automatic / uncategorized"){category=""}
+                        ForEach(store.snapshot.categories,id:\.self){c in Button(c){category=c}}
+                    } label:{Label("Choose existing category",systemImage:"list.bullet")}
+                }
+                Section("Description") {TextField("Optional notes",text:$description,axis:.vertical).lineLimit(2...5)}
+            }
+            Section {
+                Button {save()} label:{
+                    Text(existing ? "Save changes":"Add "+(target.household ? "expense":"transaction")).frame(maxWidth:.infinity,alignment:.center).fontWeight(.semibold)
+                }
+                if existing {Button("Delete transaction",role:.destructive){confirmDelete=true}}
+                if !validation.isEmpty{Text(validation).foregroundStyle(.red).font(.caption)}
+                if !store.error.isEmpty{Text(store.error).foregroundStyle(.red).font(.caption)}
+            } footer:{Text("Changes are saved on this device first and synchronized with Google Sheets when online.")}
+        }
+        .navigationTitle(existing ? "Edit transaction":target.household ? "Household expense":"New transaction")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}}
+        .alert("Delete this transaction?",isPresented:$confirmDelete){
+            Button("Cancel",role:.cancel){}
+            Button("Delete",role:.destructive){remove()}
+        }message:{Text("The transaction will also be removed from Google Sheets when synchronized.")}
+    }
+    func save(){
+        let trimmed=item.trimmingCharacters(in:.whitespacesAndNewlines)
+        let raw=amount.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !trimmed.isEmpty,trimmed.count<=500 else{validation="Enter an item name (up to 500 characters).";return}
+        guard raw.range(of:"^[0-9]+(\\.[0-9]{1,2})?$",options:.regularExpression) != nil,
+              let value=Double(raw),value.isFinite,value>0,value<=90_000_000_000 else{validation="Enter a positive amount with up to two decimal places.";return}
+        guard category.count<=150,category != "Starting Balance",description.count<=5000 else{validation="Invalid category or description.";return}
+        let dt=LedgerDate.formatter("yyyy-MM-dd").string(from:date)
+        let op:Mutation
+        switch target {
+        case .personal(let t):
+            op=Mutation(action:t==nil ? "app.add":"app.edit",targetId:t?.id,revision:t?.revision,date:dt,item:trimmed,amount:value,kind:kind,description:description,category:category.trimmingCharacters(in:.whitespacesAndNewlines))
+        case .household(let h):
+            op=Mutation(action:h==nil ? "app.householdAdd":"app.householdEdit",targetId:h?.id,revision:h?.revision,date:dt,item:trimmed,amount:value)
+        }
+        if store.enqueue(op){dismiss()}
+    }
+    func remove(){
+        let op:Mutation
+        switch target {
+        case .personal(let t):guard let t else{return};op=Mutation(action:"app.delete",targetId:t.id,revision:t.revision)
+        case .household(let h):guard let h else{return};op=Mutation(action:"app.householdDelete",targetId:h.id,revision:h.revision)
+        }
+        if store.enqueue(op){dismiss()}
+    }
+}
+struct SettingsView:View {
+    @EnvironmentObject var store:LedgerStore
+    @Environment(\.dismiss) var dismiss
+    @State private var address=""
+    @State private var key=""
+    @State private var loaded=false
+    @State private var discardID:String?
+    @State private var showDiscard=false
+    var body:some View{
+        Form {
+            Section {
+                TextField("Apps Script /exec URL",text:$address).keyboardType(.URL).textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Existing 64-character API key",text:$key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button(store.configured ? "Test and update connection":"Connect"){
+                    Task{await store.connect(url:address,apiKey:key);if store.error.isEmpty{key=""}}
+                }.disabled(store.syncing || address.isEmpty || key.isEmpty || store.queued>0)
+                if store.configured {Label("Connected",systemImage:"checkmark.circle").foregroundStyle(.teal)}
+            } header:{Text("Google Sheets connection")} footer:{Text("Enter the web app URL and key from your own Apps Script deployment. The key is stored in Keychain, not the source repository.")}
+            Section("Synchronization"){
+                SyncIndicator()
+                if !store.notice.isEmpty{Text(store.notice).font(.footnote).foregroundStyle(.secondary)}
+                Button("Sync now"){Task{await store.sync()}}.disabled(!store.configured || store.syncing || !store.online)
+            }
+            if !store.state.queue.isEmpty {
+                Section("Pending operations"){
+                    ForEach(store.state.queue){m in
+                        HStack{
+                            VStack(alignment:.leading){Text(m.item ?? (m.isDelete ? "Delete transaction":"Edit transaction"));Text(m.action).font(.caption).foregroundStyle(.secondary)}
+                            Spacer()
+                            Button(role:.destructive){discardID=m.id;showDiscard=true}label:{Image(systemName:"trash")}.buttonStyle(.borderless).disabled(store.syncing)
+                        }
+                    }
+                    Text("Review the actual sheet before discarding a failed operation. A lost response may mean it already succeeded.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("About"){
+                LabeledContent("Version",value:"1.0")
+                Text("Appearance follows your iPhone. Local cache and queue are kept on this device. Sync resumes when the app is active; iOS may suspend it while closed.").font(.footnote).foregroundStyle(.secondary)
+                Text("LiveContainer guest apps share the host sandbox; use only apps you trust.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Settings")
+        .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
+        .onAppear{if !loaded{address=store.endpoint;loaded=true}}
+        .alert("Discard local operation?",isPresented:$showDiscard){
+            Button("Cancel",role:.cancel){}
+            Button("Discard",role:.destructive){if let id=discardID{store.discard(id)}}
+        }message:{Text("This only removes the queued retry. It does not undo any changes already saved to Sheets.")}
+    }
+}

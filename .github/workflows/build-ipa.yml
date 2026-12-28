@@ -1,0 +1,38 @@
+name: Build Ledger IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test models
+        run: |
+          swiftc App/Models.swift Tests/main.swift -o /tmp/ledger-tests
+          /tmp/ledger-tests
+      - name: Test backend
+        run: node Tests/backend.test.js
+      - name: Generate Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Compile for iPhone
+        run: xcodebuild -project Ledger.xcodeproj -scheme Ledger -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Ledger.app Payload/
+          test -f Payload/Ledger.app/Ledger
+          zip -qry Ledger.ipa Payload
+          unzip -t Ledger.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ledger-IPA
+          path: Ledger.ipa
+          if-no-files-found: error
+          retention-days: 14

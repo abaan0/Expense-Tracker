@@ -1,0 +1,25 @@
+Add ExpenseAppAPI.gs as a new script file to the EXISTING bound Apps Script project.
+
+In Code.gs, inside doPost(e), immediately after the JSON parsing try/catch and BEFORE the existing household routing, insert:
+
+    if (typeof payload?.action === 'string' && payload.action.startsWith('app.')) {
+      return expenseAppPost_(payload);
+    }
+
+Do not replace the existing Code.gs, MammaExpenses.gs, or DashboardV2.gs.
+No API key is needed in source. Your existing script property EXPENSE_API_KEY is used.
+Run setupExpenseAppV1 once from the Apps Script editor, authorize if prompted.
+This validates tab layouts and creates a hidden App Sync Receipts tab for idempotent writes.
+Keep that tab, do not manually clear its rows.
+Existing scripts, data, formulas and Shortcut payloads are unchanged.
+Deploy a new version of the EXISTING web app (Manage deployments > Edit > New version).
+Do not create a new live endpoint unnecessarily. Keep the same /exec URL.
+
+TEST FIRST: make a copy of the spreadsheet and Apps Script project, change the copy's SHEET_ID
+to the COPY spreadsheet ID only, set a separate random API key in the COPY script settings,
+and deploy the copy as a test web app. Confirm that the original sheet ID is not in the test project.
+Test the IPA on this copy using its URL/key. Never put actual keys or URLs in GitHub.
+
+History is archived and read-only in the app. Starting Balance entries are also protected.
+Current Expenses and pending household transactions can be modified; Requested/Paid
+household rows are protected to avoid invalidating the reimbursement fingerprint.
