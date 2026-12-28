@@ -1,4 +1,4 @@
-# Ledger for iOS — v1.0.2
+# Ledger for iOS — v1.1.0
 Native iPhone expense tracker built with SwiftUI, Swift Charts and GitHub Actions.
 Google Sheets stays the source of truth. No endpoint, key, personal records or spreadsheet ID is included.
 
@@ -29,6 +29,28 @@ The app uses transaction revision checks, a lock and atomic operation receipts t
 app writes when network responses are lost. Existing Shortcut routes remain unchanged.
 An edit can be rejected if the row changed or contains formulas. Review the sheet and discard the
 stale queued operation from Settings only after verifying whether it was applied, then add/edit again.
+
+## Update to v1.1.0
+- Item suggestions use existing personal or household history locally; choosing a personal item
+  fills a previously consistent category only when the category field is blank.
+- Tap any category on Home or Analytics to see its individual expenses.
+- Compare selected-month spending with the preceding month. For the current month the comparison
+  uses the same number of elapsed calendar days in both months, with the compared dates shown.
+- No backend update is needed if the v1.0.1 backend is already deployed.
+
+### Install directly on iPhone
+Open the repository’s Releases page on your phone, select the newest stable release and
+download the versioned .ipa asset directly. Open it from Files in LiveContainer. No Actions
+ZIP extraction or WhatsApp transfer is needed. Sync pending changes before upgrading and
+keep the existing guest app data.
+
+### Optional Telegram delivery
+In your own repository, open Settings > Secrets and variables > Actions and create repository
+secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID for a bot you control and a chat where you have
+started the bot. The workflow sends the direct release download link only after a new release
+publishes successfully. No financial records, Sheet keys, or app settings are sent to Telegram.
+A notification failure does not invalidate a release. Without the two secrets, the step skips.
+Forks must configure their own secrets and enable Actions; they are not copied from upstream.
 
 ## Update to v1.0.2
 The Add transaction and Add household expense buttons stay above the tab bar while you scroll.
