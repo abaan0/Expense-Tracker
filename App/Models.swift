@@ -49,11 +49,71 @@ struct Mutation: Codable, Identifiable {
     var isHousehold: Bool { action.hasPrefix("app.household") }
     var isDelete: Bool { action == "app.delete" || action == "app.householdDelete" }
     var effectiveId: String { targetId ?? ((isHousehold ? "h:" : "p:") + operationId) }
+    var label: String {
+        if let item=item?.trimmingCharacters(in:.whitespacesAndNewlines), !item.isEmpty { return item }
+        if isDelete { return isHousehold ? "Delete household expense" : "Delete transaction" }
+        return isHousehold ? "Edit household expense" : "Edit transaction"
+    }
     var body: [String:Any] {
         var b: [String:Any] = ["action":action,"operationId":operationId]
         b["id"] = targetId; b["revision"] = revision; b["date"] = date; b["item"] = item
         b["amount"] = amount; b["kind"] = kind; b["description"] = description; b["category"] = category
         return b
+    }
+}
+enum SyncErrorKind: String, Equatable {
+    case auth
+    case network
+    case conflict
+    case rejected
+    case server
+
+    static func classify(_ message: String) -> SyncErrorKind {
+        let s = message.lowercased()
+        if s.contains("unauthorized") || s.contains("forbidden") || s.contains("api key") ||
+            s.contains("invalid key") || s.contains("wrong key") ||
+            s.range(of: "\\b40[13]\\b", options: .regularExpression) != nil ||
+            s.contains("authentication") || s.contains("access denied") ||
+            s.contains("not authorized") || s.contains("permission") {
+            return .auth
+        }
+        if s.contains("conflict") || s.contains("changed or is protected") ||
+            s.contains("already used") || s.contains("no longer empty") ||
+            s.contains("duplicate transaction id") {
+            return .conflict
+        }
+        if s.contains("protected formula") || s.contains("invalid category") ||
+            s.contains("invalid date") || s.contains("invalid transaction") ||
+            s.contains("invalid operation id") || s.contains("invalid amount") ||
+            s.contains("outside the supported") || s.contains("unknown app action") ||
+            s.contains("not confirmed") || s.contains("rejected") ||
+            s.contains("unexpected sheet layout") || s.contains("setupexpenseapp") ||
+            s.contains("expenses is missing") || s.contains("history is missing") {
+            return .rejected
+        }
+        if s.contains("offline") || s.contains("internet") || s.contains("network") ||
+            s.contains("timed out") || s.contains("timeout") || s.contains("connection") ||
+            s.contains("connect to") || s.contains("could not reach") ||
+            s.contains("dns") || s.contains("host") || s.contains("unreachable") ||
+            s.contains("cannot find") || s.contains("resolve the server") {
+            return .network
+        }
+        return .server
+    }
+
+    var userHint: String {
+        switch self {
+        case .auth:
+            return "Check your Apps Script URL and API key in Settings."
+        case .network:
+            return "Changes stay saved on this device and will retry when online."
+        case .conflict:
+            return "Refresh and review the row in Google Sheets before discarding or re-entering."
+        case .rejected:
+            return "Review the entry or row formulas in Google Sheets before retrying."
+        case .server:
+            return "Try syncing again shortly. If it keeps failing, check the Apps Script deployment."
+        }
     }
 }
 struct LocalState: Codable {
@@ -113,6 +173,15 @@ enum LedgerMath {
         rows.filter{!$0.opening && $0.expense>0 && categoryName($0)==name}
             .sorted{($0.date,$0.id)>($1.date,$1.id)}
     }
+    static func availableCategories(_ rows:[Transaction])->[String] {
+        Set(rows.map(categoryName)).sorted {
+            let cmp=$0.localizedCaseInsensitiveCompare($1)
+            return cmp == .orderedSame ? $0 < $1 : cmp == .orderedAscending
+        }
+    }
+    static func pendingIds(_ queue:[Mutation])->Set<String> {
+        Set(queue.map(\.effectiveId))
+    }
     static func categories(_ rows: [Transaction]) -> [CategoryTotal] {
         Dictionary(grouping:rows.filter{!$0.opening && $0.expense>0},by:categoryName)
             .map { CategoryTotal(name:$0.key,amount:money($0.value.map(\.expense))) }
@@ -158,14 +227,13 @@ enum LedgerMath {
         suggestions(rows.map{SuggestionRecord(item:$0.item,category:"",date:$0.date)},query:query)
     }
     static func spendingComparison(_ rows:[Transaction],month:String,today:String=LedgerDate.today())->SpendingComparison? {
-        let f=LedgerDate.formatter("yyyy-MM-dd")
-        guard let first=f.date(from:month+"-01"),let now=f.date(from:today),
-              f.string(from:first)==month+"-01",f.string(from:now)==today,
+        guard let first=LedgerDate.parse(month+"-01",format:"yyyy-MM-dd"),let now=LedgerDate.parse(today,format:"yyyy-MM-dd"),
+              LedgerDate.format(first,format:"yyyy-MM-dd")==month+"-01",LedgerDate.format(now,format:"yyyy-MM-dd")==today,
               month<=String(today.prefix(7)) else{return nil}
         var cal=Calendar(identifier:.gregorian);cal.timeZone=TimeZone(identifier:"Asia/Kolkata")!
         guard let prev=cal.date(byAdding:.month,value:-1,to:first),
               let prevDays=cal.range(of:.day,in:.month,for:prev)?.count else{return nil}
-        let previousMonth=LedgerDate.formatter("yyyy-MM").string(from:prev)
+        let previousMonth=LedgerDate.format(prev,format:"yyyy-MM")
         let currentRows=period(rows,month:month), previousRows=period(rows,month:previousMonth)
         let partial=month==String(today.prefix(7))
         let day=min(cal.component(.day,from:now),prevDays)
@@ -173,21 +241,21 @@ enum LedgerMath {
         func comparable(_ rs:[Transaction],_ m:String)->[Transaction] {
             guard partial else{return rs}
             return rs.filter{r in
-                guard r.date>=m+"-01",r.date<=end(m),let d=f.date(from:r.date) else{return false}
-                return f.string(from:d)==r.date
+                guard r.date>=m+"-01",r.date<=end(m),let d=LedgerDate.parse(r.date,format:"yyyy-MM-dd") else{return false}
+                return LedgerDate.format(d,format:"yyyy-MM-dd")==r.date
             }
         }
         func unavailable(_ rs:[Transaction],_ m:String)->Int {
             guard partial else{return 0}
             return rs.filter{r in
-                guard r.date.hasPrefix(m+"-"),let d=f.date(from:r.date) else{return true}
-                return f.string(from:d) != r.date
+                guard r.date.hasPrefix(m+"-"),let d=LedgerDate.parse(r.date,format:"yyyy-MM-dd") else{return true}
+                return LedgerDate.format(d,format:"yyyy-MM-dd") != r.date
             }.count
         }
         let a=comparable(currentRows,month),b=comparable(previousRows,previousMonth)
         func label(_ m:String)->String {
-            guard partial,let d=f.date(from:end(m)) else{return LedgerDate.monthLabel(m)}
-            return "1–"+LedgerDate.formatter("d MMM yyyy").string(from:d)
+            guard partial,let d=LedgerDate.parse(end(m),format:"yyyy-MM-dd") else{return LedgerDate.monthLabel(m)}
+            return "1–"+LedgerDate.format(d,format:"d MMM yyyy")
         }
         return SpendingComparison(currentLabel:label(month),previousLabel:label(previousMonth),
             currentExpense:money(a.map(\.expense)),previousExpense:money(b.map(\.expense)),
@@ -228,23 +296,88 @@ private extension Decimal {
     var double: Double { NSDecimalNumber(decimal:self).doubleValue }
 }
 enum LedgerDate {
-    static func formatter(_ format:String)->DateFormatter {
-        let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.calendar=Calendar(identifier:.gregorian)
-        f.timeZone=TimeZone(identifier:"Asia/Kolkata"); f.dateFormat=format; return f
+    private static let lock = NSLock()
+    private static var formatters: [String: DateFormatter] = [:]
+    private static let istTimeZone = TimeZone(identifier: "Asia/Kolkata")!
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static func cachedFormatter(_ format: String) -> DateFormatter {
+        if let cached = formatters[format] { return cached }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = istTimeZone
+        f.dateFormat = format
+        formatters[format] = f
+        return f
     }
-    static func today()->String { formatter("yyyy-MM-dd").string(from:Date()) }
-    static func month()->String { String(today().prefix(7)) }
-    static func pretty(_ date:String)->String {
-        guard let d=formatter("yyyy-MM-dd").date(from:date) else {return "Date unavailable"}
-        return formatter("dd MMM yyyy").string(from:d)
+    static func format(_ date: Date, format: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedFormatter(format).string(from: date)
     }
-    static func monthLabel(_ month:String)->String {
-        guard let d=formatter("yyyy-MM-dd").date(from:month+"-01") else {return month}
-        return formatter("MMMM yyyy").string(from:d)
+    static func parse(_ raw: String, format: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedFormatter(format).date(from: raw)
+    }
+    static func parseISO(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return isoWithFractional.date(from: trimmed) ?? isoBasic.date(from: trimmed)
+    }
+    static func today() -> String { format(Date(), format: "yyyy-MM-dd") }
+    static func month() -> String { String(today().prefix(7)) }
+    static func pretty(_ date: String) -> String {
+        guard let d = parse(date, format: "yyyy-MM-dd") else { return "Date unavailable" }
+        return format(d, format: "dd MMM yyyy")
+    }
+    static func monthLabel(_ month: String) -> String {
+        guard let d = parse(month + "-01", format: "yyyy-MM-dd") else { return month }
+        return format(d, format: "MMMM yyyy")
+    }
+    static func shortMonthLabel(_ month: String) -> String {
+        guard let d = parse(month + "-01", format: "yyyy-MM-dd"),
+              format(d, format: "yyyy-MM") == month else { return month }
+        return format(d, format: "MMM")
+    }
+    static func lastSynced(_ iso: String, today: String = LedgerDate.today()) -> String? {
+        guard let date = parseISO(iso) else { return nil }
+        let day = format(date, format: "yyyy-MM-dd")
+        let time = format(date, format: "h:mm a")
+        if day == today {
+            return "Today, \(time)"
+        }
+        if String(day.prefix(4)) == String(today.prefix(4)) {
+            return "\(format(date, format: "d MMM")), \(time)"
+        }
+        return "\(format(date, format: "d MMM yyyy")), \(time)"
     }
 }
-func inr(_ value:Double)->String {
-    let f=NumberFormatter(); f.numberStyle = .currency; f.locale=Locale(identifier:"en_IN"); f.currencyCode="INR"
-    f.minimumFractionDigits=0; f.maximumFractionDigits=2
-    return f.string(from:NSNumber(value:value)) ?? "₹0"
+private enum CurrencyFormatterCache {
+    static let lock = NSLock()
+    static let inr: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.locale = Locale(identifier: "en_IN")
+        f.currencyCode = "INR"
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = 2
+        return f
+    }()
+}
+func inr(_ value: Double) -> String {
+    CurrencyFormatterCache.lock.lock()
+    defer { CurrencyFormatterCache.lock.unlock() }
+    return CurrencyFormatterCache.inr.string(from: NSNumber(value: value)) ?? "₹0"
 }
