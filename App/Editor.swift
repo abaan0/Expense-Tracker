@@ -134,7 +134,7 @@ struct SettingsView:View {
                 }
             }
             Section("About"){
-                LabeledContent("Version",value:"1.0.1")
+                LabeledContent("Version",value:"1.0.2")
                 Text("Appearance follows your iPhone. Local cache and queue are kept on this device. Sync resumes when the app is active; iOS may suspend it while closed.").font(.footnote).foregroundStyle(.secondary)
                 Text("LiveContainer guest apps share the host sandbox; use only apps you trust.").font(.footnote).foregroundStyle(.secondary)
             }
