@@ -8,6 +8,9 @@ struct TransactionEditor:View {
     @State private var item:String
     @State private var amount:String
     @FocusState private var amountFocused:Bool
+    @FocusState private var itemFocused:Bool
+    @State private var suggestedItem:String?
+    @State private var suggestedCategory:String?
     @State private var kind:String
     @State private var category:String
     @State private var description:String
@@ -27,6 +30,26 @@ struct TransactionEditor:View {
         _kind=State(initialValue:k);_category=State(initialValue:c);_description=State(initialValue:desc)
     }
     var existing:Bool {switch target{case .personal(let t):return t != nil;case .household(let h):return h != nil}}
+    var itemSuggestions:[ItemSuggestion] {
+        guard !existing,itemFocused else{return []}
+        if target.household{return LedgerMath.householdSuggestions(store.snapshot.household,query:item)}
+        return LedgerMath.itemSuggestions(store.snapshot.transactions,query:item,kind:kind)
+    }
+    private func chooseSuggestion(_ suggestion:ItemSuggestion) {
+        item=suggestion.item
+        if !target.household,category.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+           let known=suggestion.category {
+            category=known
+            suggestedItem=LedgerMath.normalizedItem(suggestion.item)
+            suggestedCategory=known
+        }
+        itemFocused=false
+    }
+    private func clearSuggestionCategory() {
+        if let suggestedCategory,category==suggestedCategory {category=""}
+        suggestedItem=nil
+        suggestedCategory=nil
+    }
     var body: some View {
         Form {
             if !target.household {
@@ -34,7 +57,22 @@ struct TransactionEditor:View {
             }
             Section("Details") {
                 HStack {Text("₹").font(.title2);TextField("0.00",text:$amount).font(.title2.bold()).keyboardType(.decimalPad).focused($amountFocused)}
-                TextField("Item",text:$item).textInputAutocapitalization(.sentences)
+                TextField("Item",text:$item).textInputAutocapitalization(.sentences).focused($itemFocused)
+                ForEach(itemSuggestions){suggestion in
+                    Button{chooseSuggestion(suggestion)}label:{
+                        HStack {
+                            Image(systemName:"clock.arrow.circlepath").foregroundStyle(.secondary)
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(suggestion.item).foregroundStyle(.primary)
+                                if let category=suggestion.category {
+                                    Text(category).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName:"arrow.up.left").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
+                }
                 DatePicker("Date",selection:$date,displayedComponents:.date)
                     .environment(\.timeZone,TimeZone(identifier:"Asia/Kolkata")!)
             }
@@ -42,8 +80,8 @@ struct TransactionEditor:View {
                 Section("Category") {
                     TextField(kind=="expense" ? "Auto categorize if blank":"Category (optional)",text:$category)
                     Menu {
-                        Button("Automatic / uncategorized"){category=""}
-                        ForEach(store.snapshot.categories,id:\.self){c in Button(c){category=c}}
+                        Button("Automatic / uncategorized"){suggestedCategory=nil;suggestedItem=nil;category=""}
+                        ForEach(store.snapshot.categories,id:\.self){c in Button(c){suggestedCategory=nil;suggestedItem=nil;category=c}}
                     } label:{Label("Choose existing category",systemImage:"list.bullet")}
                 }
                 Section("Description") {TextField("Optional notes",text:$description,axis:.vertical).lineLimit(2...5)}
@@ -59,6 +97,10 @@ struct TransactionEditor:View {
         }
         .navigationTitle(existing ? "Edit transaction":target.household ? "Household expense":"New transaction")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of:item){value in
+            if let suggestedItem,LedgerMath.normalizedItem(value) != suggestedItem {clearSuggestionCategory()}
+        }
+        .onChange(of:kind){_ in clearSuggestionCategory()}
         .task {
             guard !existing else {return}
             // Wait for the new sheet to appear before requesting the keyboard.
@@ -134,7 +176,7 @@ struct SettingsView:View {
                 }
             }
             Section("About"){
-                LabeledContent("Version",value:"1.0.2")
+                LabeledContent("Version",value:"1.1.0")
                 Text("Appearance follows your iPhone. Local cache and queue are kept on this device. Sync resumes when the app is active; iOS may suspend it while closed.").font(.footnote).foregroundStyle(.secondary)
                 Text("LiveContainer guest apps share the host sandbox; use only apps you trust.").font(.footnote).foregroundStyle(.secondary)
             }

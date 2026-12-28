@@ -126,9 +126,12 @@ struct Dashboard:View {
                             Text(inr(net)).fontWeight(.semibold).foregroundStyle(net>=0 ? Color.teal : Color.red)
                         }.font(.subheadline)
                     }
+                    if let comparison=LedgerMath.spendingComparison(store.snapshot.transactions,month:month) {
+                        Panel {SpendingComparisonView(comparison:comparison)}
+                    }
                     Panel {
                         Text("Spending by category").font(.headline)
-                        CategoryBars(rows:rows,limit:5)
+                        CategoryBars(rows:rows,limit:5,month:month)
                     }
                     Panel {
                         HStack{Text("Recent activity").font(.headline);Spacer();Text(LedgerDate.monthLabel(month)).font(.caption).foregroundStyle(.secondary)}
@@ -192,29 +195,99 @@ struct TransactionRow:View {
         }
     }
 }
+struct SpendingComparisonView:View {
+    let comparison:SpendingComparison
+    var body:some View {
+        Text("Spending vs previous month").font(.headline)
+        HStack(alignment:.top) {
+            Metric(title:comparison.currentLabel,amount:comparison.currentExpense,color:.primary)
+            Spacer()
+            Metric(title:comparison.previousLabel,amount:comparison.previousExpense,color:.secondary)
+        }
+        Divider()
+        if !comparison.previousHasActivity {
+            Text("No recorded activity in the previous period.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            let delta=comparison.delta
+            HStack(alignment:.firstTextBaseline) {
+                Label(delta==0 ? "No change" : inr(abs(delta))+(delta>0 ? " more spent" : " less spent"),
+                      systemImage:delta==0 ? "equal" : delta>0 ? "arrow.up.right" : "arrow.down.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(delta>0 ? Color.red : delta<0 ? Color.teal : Color.secondary)
+                Spacer(minLength:8)
+                if let percent=comparison.percent {
+                    Text(String(format:"%+.1f%%",percent)).font(.subheadline.weight(.semibold)).foregroundStyle(delta>0 ? Color.red : delta<0 ? Color.teal : Color.secondary)
+                }
+            }
+        }
+        if comparison.partial {
+            Text("Same number of days in both months.").font(.caption).foregroundStyle(.secondary)
+        }
+        if comparison.excludedCount>0 {
+            Text("\(comparison.excludedCount) entries without a reliable date were excluded from this comparison.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
 struct CategoryBars:View {
     let rows:[Transaction]
     let limit:Int?
+    let month:String
+    @State private var selected:CategoryTotal?
     var body:some View {
         let all=LedgerMath.categories(rows)
         let categories=Array(all.prefix(limit ?? all.count))
         let total=LedgerMath.money(all.map(\.amount))
-        if categories.isEmpty {Text("No expenses in this period.").font(.subheadline).foregroundStyle(.secondary)}
-        ForEach(categories){c in
-            VStack(alignment:.leading,spacing:6){
-                HStack{
-                    Text(c.name).font(.subheadline)
-                    Spacer()
-                    Text(inr(c.amount)).font(.subheadline.weight(.semibold))
-                }
-                GeometryReader{geo in
-                    ZStack(alignment:.leading){
-                        Capsule().fill(Color(uiColor:.tertiarySystemFill))
-                        Capsule().fill(Color.teal).frame(width:geo.size.width*CGFloat(total>0 ? min(max(c.amount/total,0),1):0))
-                    }
-                }.frame(height:6)
-            }.accessibilityElement(children:.combine)
+        VStack(alignment:.leading,spacing:14) {
+            if categories.isEmpty {Text("No expenses in this period.").font(.subheadline).foregroundStyle(.secondary)}
+            ForEach(categories){c in
+                Button{selected=c}label:{
+                    VStack(alignment:.leading,spacing:6){
+                        HStack{
+                            Text(c.name).font(.subheadline)
+                            Spacer()
+                            Text(inr(c.amount)).font(.subheadline.weight(.semibold))
+                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                        GeometryReader{geo in
+                            ZStack(alignment:.leading){
+                                Capsule().fill(Color(uiColor:.tertiarySystemFill))
+                                Capsule().fill(Color.teal).frame(width:geo.size.width*CGFloat(total>0 ? min(max(c.amount/total,0),1):0))
+                            }
+                        }.frame(height:6)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(c.name+", "+inr(c.amount))
+                    .accessibilityHint("Show individual expenses")
+            }
         }
+        .sheet(item:$selected){category in
+            NavigationStack{
+                CategoryDetailView(name:category.name,month:month,rows:LedgerMath.categoryRows(rows,name:category.name))
+            }
+        }
+    }
+}
+private struct CategoryDetailView:View {
+    @Environment(\.dismiss) private var dismiss
+    let name:String
+    let month:String
+    let rows:[Transaction]
+    var body:some View {
+        List {
+            Section {
+                VStack(alignment:.leading,spacing:6){
+                    Text(LedgerDate.monthLabel(month)).font(.subheadline).foregroundStyle(.secondary)
+                    Text(inr(LedgerMath.money(rows.map(\.expense)))).font(.largeTitle.bold()).foregroundStyle(.teal)
+                    Text("\(rows.count) expenses").font(.caption).foregroundStyle(.secondary)
+                }.padding(.vertical,6)
+            }
+            Section("Transactions") {
+                ForEach(rows){t in TransactionRow(t:t)}
+            }
+        }
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
     }
 }
 struct TransactionsView:View {
@@ -274,7 +347,10 @@ struct AnalyticsView:View {
                     }.chartForegroundStyleScale(["Income":Color.teal,"Spent":Color.orange]).frame(height:220)
                     Text("Opening balances and historical carryovers excluded. Older months may be incomplete.").font(.caption).foregroundStyle(.secondary)
                 }
-                Panel {Text("Categories").font(.headline);CategoryBars(rows:rows,limit:nil)}
+                if let comparison=LedgerMath.spendingComparison(store.snapshot.transactions,month:month) {
+                    Panel {SpendingComparisonView(comparison:comparison)}
+                }
+                Panel {Text("Categories").font(.headline);CategoryBars(rows:rows,limit:nil,month:month)}
                 let missing=store.snapshot.transactions.filter{!$0.opening && $0.reportMonth.isEmpty}.count
                 if missing>0{Text("\(missing) transactions have no reporting month. Find them in All dates; they are excluded from monthly charts.").font(.caption).foregroundStyle(.secondary)}
             }.padding(16)

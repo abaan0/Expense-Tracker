@@ -67,6 +67,7 @@ jobs:
           name: Ledger-IPA
           path: release-assets
       - name: Publish new version
+        id: publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,3 +104,39 @@ jobs:
           else
             gh release create "$tag" "$ipa" Backend/ExpenseAppAPI.gs --target "$GITHUB_SHA" --title "Ledger $tag" --generate-notes --latest
           fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Notify Telegram (optional)
+        if: steps.publish.outputs.published == 'true'
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+          if not token or not chat_id:
+              print("Telegram notification not configured; skipping.")
+              raise SystemExit(0)
+          version = os.environ["VERSION"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          link = f"https://github.com/{repo}/releases/download/v{version}/Ledger-v{version}.ipa"
+          message = f"Ledger v{version} is ready.\nDownload the IPA directly on your iPhone:\n{link}"
+          payload = json.dumps({"chat_id": chat_id, "text": message}).encode()
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload, headers={"Content-Type": "application/json"})
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.load(response)
+              if not result.get("ok"):
+                  raise RuntimeError("Telegram rejected the request")
+          except Exception:
+              # Do not log server responses or URLs that might contain the bot token.
+              print("::warning::Telegram notification failed; the GitHub release is still available.")
+              raise SystemExit(1)
+          print("Telegram release link sent.")
+          PYTHON
